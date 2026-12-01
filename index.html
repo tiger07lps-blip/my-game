@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Не догоню 😄</title>
+<style>
+  html, body { margin: 0; height: 100%; background: Canvas; color: CanvasText; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px; font-family: system-ui, sans-serif; overflow: hidden;
+  }
+  #stage { position: relative; display: inline-block; line-height: 0; }
+  canvas {
+    background: transparent;
+    max-width: 95vw;
+    max-height: 82vh;
+    touch-action: none;
+    display: block;
+  }
+
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 24px; padding: 20px; text-align: center;
+    background: #ffffff;
+    background-size: cover;
+    background-position: center;
+    color: #111111;
+    line-height: 1.4;
+    border-radius: 12px;
+    overflow: hidden;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+  .overlay.hidden { display: none; }
+  .overlay h1 {
+    margin: 0;
+    line-height: 1.15;
+    font-size: clamp(20px, 3vw, 30px);
+    font-weight: 600;
+    max-width: 100%;
+  }
+
+  #menu.has-bg { color: #fff; }
+  #menu.has-bg::before {
+    content: '';
+    position: absolute; inset: 0;
+    background: rgba(0,0,0,0.35);
+    border-radius: 12px;
+    z-index: 0;
+  }
+  #menu.has-bg > * { position: relative; z-index: 1; }
+  #menu.has-bg button { border-color: #fff; color: #fff; background: rgba(0,0,0,0.35); }
+  #menu.has-bg button:hover { background: #fff; color: #111; }
+
+  #ending h1 {
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.45;
+    max-width: 85%;
+    text-align: center;
+  }
+  #ending .zvon { color: #d62828; font-weight: 800; }
+
+  button {
+    font: inherit; font-size: clamp(16px, 2vw, 22px); font-weight: 600;
+    line-height: 1.2;
+    padding: 12px 44px; border-radius: 30px; cursor: pointer;
+    border: 2px solid #111; background: transparent; color: #111;
+    transition: transform 0.1s ease, background 0.15s ease, color 0.15s ease;
+  }
+  button:hover { transform: scale(1.05); background: #111; color: #fff; }
+  button:active { transform: scale(0.97); }
+  .hint { font-size: 14px; opacity: 0.7; line-height: 1.3; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="900" height="600"></canvas>
+
+  <div id="menu" class="overlay">
+    <h1>Считаешь себя по-настоящему значимым?</h1>
+    <button id="startBtn">Да</button>
+  </div>
+
+  <div id="ending" class="overlay hidden">
+    <h1>Ты оказался пусто<span class="zvon">ЗВОН</span>ом. Значимым можно стать лишь тогда, когда начинаешь уважать других.</h1>
+  </div>
+</div>
+<div class="hint">WASD / стрелки. Догнать невозможно 😏</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+const menuEl   = document.getElementById('menu');
+const endingEl = document.getElementById('ending');
+const startBtn = document.getElementById('startBtn');
+
+// =====================================================================
+//                    РАЗМЕРЫ СПРАЙТОВ
+// =====================================================================
+const PLAYER_SIZE = 128;
+const WOMAN_SIZE  = 96;
+
+// =====================================================================
+//                     ФИЗИКА / ГЕЙМПЛЕЙ
+// =====================================================================
+const PLAYER_SPEED   = 3.6;
+const PLAYER_PAD     = 64;
+const PLAYER_BUBBLE  = 220;
+
+const CALM_MAX_SPEED = 1.8;
+const FLEE_MAX_SPEED = 6.0;
+const WANDER_ACCEL   = 0.25;
+const FRICTION_FLEE  = 0.9;
+const FRICTION_CALM  = 0.85;
+
+const SEPARATION     = 90;
+const BUBBLE_POWER   = 9;
+const SEP_POWER      = 0.35;
+
+const PLAYER_FRAME_DUR = 0.20;
+
+const GAME_DURATION   = 60 * 1000;
+const ENDING_DURATION = 12000;
+
+// =====================================================================
+//                     ТЕМА
+// =====================================================================
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+let isDark = darkQuery.matches;
+darkQuery.addEventListener('change', e => isDark = e.matches);
+const palette = () => isDark
+  ? { text: '#f2f2f2', halo: '#121212' }
+  : { text: '#111',    halo: '#fafafa' };
+
+// =====================================================================
+// =====================================================================
+//                          🎵  МУЗЫКА  🎵
+// =====================================================================
+//   Файлы:   audio/menu_music.mp3     — ПЕРВОЕ меню
+//            audio/menu_music_2.mp3   — ВТОРОЕ меню (если нет, играет первая)
+//            audio/game_music.mp3     — геймплей
+//   Формат:  MP3 (128 kbps достаточно), loop=true — зацикливается
+//   Браузер не даст автозапуск до 1-го клика/клавиши — это норма.
+// =====================================================================
+// =====================================================================
+const AUDIO = {
+  menu1: new Audio('audio/menu_music.mp3'),
+  menu2: new Audio('audio/menu_music_2.mp3'),
+  game:  new Audio('audio/game_music.mp3'),
+};
+
+Object.values(AUDIO).forEach(a => {
+  a.loop    = true;
+  a.volume  = 0;         // громкость будет плавно поднята через fadeIn
+  a.preload = 'auto';
+  a.addEventListener('error', () => {});  // если файла нет — молча игнорируем
+});
+
+// Проверяем, есть ли отдельный трек для второго меню
+let menu2Available = false;
+AUDIO.menu2.addEventListener('loadedmetadata', () => { menu2Available = true; }, { once: true });
+
+// Громкость по умолчанию
+const MUSIC_VOLUME_MENU = 0.40;
+const MUSIC_VOLUME_GAME = 0.45;
+
+let currentTrack = null;
+
+function fadeOut(audio, duration = 400) {
+  if (!audio) return;
+  const startVol  = audio.volume;
+  const startTime = performance.now();
+  function step(now) {
+    const t = Math.min(1, (now - startTime) / duration);
+    audio.volume = startVol * (1 - t);
+    if (t < 1) requestAnimationFrame(step);
+    else audio.pause();
+  }
+  requestAnimationFrame(step);
+}
+
+function fadeIn(audio, targetVol = 0.4, duration = 700) {
+  if (!audio) return;
+  if (currentTrack && currentTrack !== audio) fadeOut(currentTrack, duration);
+  currentTrack = audio;
+
+  audio.volume = 0;
+  const promise = audio.play();
+  if (promise && typeof promise.catch === 'function') promise.catch(() => {});
+
+  const startTime = performance.now();
+  function step(now) {
+    if (currentTrack !== audio) return;   // нас переключили — выходим
+    const t = Math.min(1, (now - startTime) / duration);
+    audio.volume = targetVol * t;
+    if (t < 1) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
+
+function stopAllMusic() {
+  Object.values(AUDIO).forEach(a => { a.pause(); a.volume = 0; });
+  currentTrack = null;
+}
+
+function playMenuMusic(second = false) {
+  const track = (second && menu2Available) ? AUDIO.menu2 : AUDIO.menu1;
+  fadeIn(track, MUSIC_VOLUME_MENU);
+}
+
+function playGameMusic() {
+  fadeIn(AUDIO.game, MUSIC_VOLUME_GAME);
+}
+
+// Разблокировка звука после первого действия пользователя
+let audioUnlocked = false;
+function unlockAudio(e) {
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+  // Если кликнули прямо по кнопке «Да» — сразу пойдёт игровая, меню не нужно
+  if (e.type === 'pointerdown' && startBtn.contains(e.target)) return;
+  if (state === 'MENU') playMenuMusic(hasEnded);
+}
+document.addEventListener('pointerdown', unlockAudio, { once: true, capture: true });
+document.addEventListener('keydown',    unlockAudio, { once: true, capture: true });
+
+// =====================================================================
+//                     ХРАНИЛИЩЕ СПРАЙТОВ
+// =====================================================================
+const SP = {
+  playerIdle: null, playerStepL: null, playerBigL: null,
+  playerStepR: null, playerBigR: null,
+  womanCalmL: null, womanCalmR: null, womanFleeL: null, womanFleeR: null,
+};
+
+function loadImage(src) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload  = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function loadSprites() {
+  const [
+    playerIdle, playerStepL, playerBigL, playerStepR, playerBigR,
+    womanCalmL, womanCalmR, womanFleeL, womanFleeR,
+  ] = await Promise.all([
+    loadImage('sprites/player_idle.png'),
+    loadImage('sprites/player_step_l.png'),
+    loadImage('sprites/player_big_l.png'),
+    loadImage('sprites/player_step_r.png'),
+    loadImage('sprites/player_big_r.png'),
+    loadImage('sprites/woman_calm_l.png'),
+    loadImage('sprites/woman_calm_r.png'),
+    loadImage('sprites/woman_flee_l.png'),
+    loadImage('sprites/woman_flee_r.png'),
+  ]);
+  Object.assign(SP, {
+    playerIdle, playerStepL, playerBigL, playerStepR, playerBigR,
+    womanCalmL, womanCalmR, womanFleeL, womanFleeR,
+  });
+}
+loadSprites();
+
+// =====================================================================
+//                     ФОНЫ МЕНЮ
+// =====================================================================
+let menuBg1Loaded = false;
+const menuBg1Img = new Image();
+menuBg1Img.onload = () => {
+  menuBg1Loaded = true;
+  menuEl.style.backgroundImage = "url('sprites/menu_bg.png')";
+  menuEl.classList.add('has-bg');
+};
+menuBg1Img.onerror = () => {};
+menuBg1Img.src = 'sprites/menu_bg.png';
+
+let menuBg2Loaded = false;
+const menuBg2Img = new Image();
+menuBg2Img.onload = () => { menuBg2Loaded = true; };
+menuBg2Img.onerror = () => {};
+menuBg2Img.src = 'sprites/menu_bg_2.png';
+
+// =====================================================================
+//                     ИГРОК И ЖЕНЩИНЫ
+// =====================================================================
+const player = {
+  x: W / 2, y: H / 2, emoji: '🚶‍♂️',
+  animTime: 0, currentSprite: null,
+  lastDir: 'right',
+};
+
+const women = [];
+const cols = 9, rows = 7;
+const cw = W / cols, ch = H / rows;
+
+function initWomen() {
+  women.length = 0;
+  for (let i = 0; i < cols; i++) {
+    for (let j = 0; j < rows; j++) {
+      women.push({
+        x: (i + 0.5) * cw + (Math.random() - 0.5) * cw * 0.4,
+        y: (j + 0.5) * ch + (Math.random() - 0.5) * ch * 0.4,
+        vx: 0, vy: 0,
+        emoji: '🚶‍♀️',
+        angle: Math.random() * Math.PI * 2,
+        wanderTimer: Math.random() * 2,
+        fleeing: false,
+        currentSprite: null,
+        lastDir: Math.random() < 0.5 ? 'left' : 'right',
+      });
+    }
+  }
+}
+initWomen();
+
+// =====================================================================
+//                     КЛАВИАТУРА
+// =====================================================================
+const keys = {};
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+// =====================================================================
+//                     ТОР
+// =====================================================================
+function wdelta(a, b, size) {
+  let d = a - b;
+  if (d >  size / 2) d -= size;
+  if (d < -size / 2) d += size;
+  return d;
+}
+
+// =====================================================================
+//                     СОСТОЯНИЕ
+// =====================================================================
+let state = 'MENU';
+let gameStartTime = 0;
+let endingStartTime = 0;
+let hasEnded = false;
+
+// =====================================================================
+//                     ЛОГИКА ИГРОКА
+// =====================================================================
+function updatePlayer(dt) {
+  let dx = 0, dy = 0;
+  if (keys['w'] || keys['arrowup']    || keys['ц']) dy -= 1;
+  if (keys['s'] || keys['arrowdown']  || keys['ы']) dy += 1;
+  if (keys['a'] || keys['arrowleft']  || keys['ф']) dx -= 1;
+  if (keys['d'] || keys['arrowright'] || keys['в']) dx += 1;
+  if (dx && dy) { const l = Math.hypot(dx, dy); dx /= l; dy /= l; }
+
+  const step = PLAYER_SPEED * dt * 60;
+  const nx = player.x + dx * step;
+  const ny = player.y + dy * step;
+
+  player.x = Math.max(PLAYER_PAD, Math.min(W - PLAYER_PAD, nx));
+  player.y = Math.max(PLAYER_PAD, Math.min(H - PLAYER_PAD, ny));
+
+  const moving = (dx !== 0 || dy !== 0);
+
+  if (moving) {
+    if (dx < 0) player.lastDir = 'left';
+    else if (dx > 0) player.lastDir = 'right';
+
+    player.animTime += dt;
+    const idx = Math.floor(player.animTime / PLAYER_FRAME_DUR) % 2;
+
+    if (player.lastDir === 'left') {
+      player.currentSprite = idx === 0 ? SP.playerStepL : SP.playerBigL;
+    } else {
+      player.currentSprite = idx === 0 ? SP.playerStepR : SP.playerBigR;
+    }
+    player.currentSprite = player.currentSprite || null;
+    player.emoji = '🏃‍♂️';
+  } else {
+    player.animTime = 0;
+    player.currentSprite = SP.playerIdle || null;
+    player.emoji = '🚶‍♂️';
+  }
+}
+
+// =====================================================================
+//                     ЛОГИКА ЖЕНЩИН
+// =====================================================================
+function updateWomen(dt, withPlayer) {
+  for (const w of women) {
+    w.wanderTimer -= dt;
+    if (w.wanderTimer <= 0) {
+      w.wanderTimer = 1.5 + Math.random() * 3;
+      w.angle = Math.random() * Math.PI * 2;
+    }
+    w.vx += Math.cos(w.angle) * WANDER_ACCEL * dt * 60;
+    w.vy += Math.sin(w.angle) * WANDER_ACCEL * dt * 60;
+
+    if (withPlayer) {
+      const dx = wdelta(w.x, player.x, W);
+      const dy = wdelta(w.y, player.y, H);
+      const dist = Math.hypot(dx, dy);
+
+      if (dist < PLAYER_BUBBLE) {
+        w.fleeing = true;
+        let nx, ny;
+        if (dist > 0.001) { nx = dx / dist; ny = dy / dist; }
+        else {
+          nx = Math.random() - 0.5; ny = Math.random() - 0.5;
+          const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+        }
+        const t = 1 - dist / PLAYER_BUBBLE;
+        const force = t * t * BUBBLE_POWER;
+        w.vx += nx * force;
+        w.vy += ny * force;
+      } else {
+        w.fleeing = false;
+      }
+    } else {
+      w.fleeing = false;
+    }
+  }
+
+  for (let i = 0; i < women.length; i++) {
+    for (let j = i + 1; j < women.length; j++) {
+      const a = women[i], b = women[j];
+      const dx = wdelta(b.x, a.x, W);
+      const dy = wdelta(b.y, a.y, H);
+      const d = Math.hypot(dx, dy);
+      if (d < SEPARATION && d > 0.001) {
+        const push = (SEPARATION - d) / SEPARATION * SEP_POWER;
+        const nx = dx / d, ny = dy / d;
+        a.vx -= nx * push; a.vy -= ny * push;
+        b.vx += nx * push; b.vy += ny * push;
+      }
+    }
+  }
+
+  for (const w of women) {
+    const friction = w.fleeing ? FRICTION_FLEE : FRICTION_CALM;
+    const maxSp    = w.fleeing ? FLEE_MAX_SPEED : CALM_MAX_SPEED;
+
+    w.vx *= friction;
+    w.vy *= friction;
+    const sp = Math.hypot(w.vx, w.vy);
+    if (sp > maxSp) {
+      const k = maxSp / sp;
+      w.vx *= k; w.vy *= k;
+    }
+
+    const step = dt * 60;
+    w.x = (w.x + w.vx * step + W) % W;
+    w.y = (w.y + w.vy * step + H) % H;
+
+    if (Math.abs(w.vx) > 0.05) {
+      w.lastDir = w.vx < 0 ? 'left' : 'right';
+    }
+
+    if (w.fleeing) {
+      w.currentSprite = w.lastDir === 'left' ? SP.womanFleeL : SP.womanFleeR;
+      w.emoji = '🏃‍♀️';
+    } else {
+      w.currentSprite = w.lastDir === 'left' ? SP.womanCalmL : SP.womanCalmR;
+      w.emoji = '🚶‍♀️';
+    }
+    w.currentSprite = w.currentSprite || null;
+  }
+}
+
+// =====================================================================
+//                     ОТРИСОВКА
+// =====================================================================
+function wrappedPositions(x, y) {
+  return [
+    [x, y],
+    [x - W, y], [x + W, y],
+    [x, y - H], [x, y + H],
+    [x - W, y - H], [x + W, y - H],
+    [x - W, y + H], [x + W, y + H],
+  ];
+}
+
+function inView(px, py, margin) {
+  return px > -margin && px < W + margin && py > -margin && py < H + margin;
+}
+
+function drawPlayer() {
+  if (player.currentSprite) {
+    ctx.drawImage(
+      player.currentSprite,
+      player.x - PLAYER_SIZE / 2,
+      player.y - PLAYER_SIZE / 2,
+      PLAYER_SIZE, PLAYER_SIZE
+    );
+  } else {
+    ctx.font = '92px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",system-ui,sans-serif';
+    ctx.fillText(player.emoji, player.x, player.y);
+  }
+}
+
+function drawWoman(w) {
+  if (w.currentSprite) {
+    for (const [px, py] of wrappedPositions(w.x, w.y)) {
+      if (!inView(px, py, WOMAN_SIZE)) continue;
+      ctx.drawImage(
+        w.currentSprite,
+        px - WOMAN_SIZE / 2,
+        py - WOMAN_SIZE / 2,
+        WOMAN_SIZE, WOMAN_SIZE
+      );
+    }
+  } else {
+    ctx.font = '68px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",system-ui,sans-serif';
+    for (const [px, py] of wrappedPositions(w.x, w.y)) {
+      if (!inView(px, py, 100)) continue;
+      ctx.fillText(w.emoji, px, py);
+    }
+  }
+}
+
+function draw(showPlayer) {
+  ctx.clearRect(0, 0, W, H);
+  const p = palette();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (const w of women) drawWoman(w);
+  if (showPlayer) drawPlayer();
+
+  if (showPlayer) {
+    ctx.font = '600 20px system-ui, sans-serif';
+    const msg = 'тогда почему от тебя отворачиваются?';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = p.halo;
+    ctx.strokeText(msg, W / 2, 30);
+    ctx.fillStyle = p.text;
+    ctx.fillText(msg, W / 2, 30);
+  }
+}
+
+// =====================================================================
+//                     СМЕНА СОСТОЯНИЙ
+// =====================================================================
+function startGame() {
+  state = 'PLAYING';
+  gameStartTime = performance.now();
+  last = performance.now();
+  player.x = W / 2;
+  player.y = H / 2;
+  player.emoji = '🚶‍♂️';
+  player.animTime = 0;
+  player.lastDir = 'right';
+  initWomen();
+  menuEl.classList.add('hidden');
+  endingEl.classList.add('hidden');
+  playGameMusic();                     // 🎵 музыка игры
+}
+
+function resetToMenu() {
+  state = 'MENU';
+  player.x = W / 2;
+  player.y = H / 2;
+  player.emoji = '🚶‍♂️';
+  player.animTime = 0;
+  player.lastDir = 'right';
+  initWomen();
+
+  hasEnded = true;
+  startBtn.textContent = 'Да?';
+
+  if (menuBg2Loaded) {
+    menuEl.style.backgroundImage = "url('sprites/menu_bg_2.png')";
+    menuEl.classList.add('has-bg');
+  }
+
+  menuEl.classList.remove('hidden');
+  endingEl.classList.add('hidden');
+
+  playMenuMusic(true);                 // 🎵 музыка второго меню
+}
+
+// =====================================================================
+//                     ЗАКРЫТИЕ САЙТА
+// =====================================================================
+function tryCloseSite() {
+  fadeOut(currentTrack, 400);          // 🎵 плавно глушим музыку
+  setTimeout(stopAllMusic, 450);
+
+  try { window.close(); } catch (e) {}
+
+  setTimeout(() => {
+    try {
+      location.replace('about:blank');
+    } catch (e) {
+      document.body.innerHTML = '';
+      document.body.style.background = '#ffffff';
+    }
+  }, 150);
+}
+
+startBtn.addEventListener('click', () => {
+  if (hasEnded) tryCloseSite();
+  else          startGame();
+});
+
+// =====================================================================
+//                     ИГРОВОЙ ЦИКЛ
+// =====================================================================
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+
+  if (state === 'PLAYING') {
+    if (now - gameStartTime >= GAME_DURATION) {
+      state = 'ENDING';
+      endingStartTime = now;
+      endingEl.classList.remove('hidden');
+      stopAllMusic();                              // 🎵 на финале — ТИШИНА
+    } else {
+      updatePlayer(dt);
+      updateWomen(dt, true);
+      draw(true);
+    }
+  } else if (state === 'MENU') {
+    ctx.clearRect(0, 0, W, H);
+  } else if (state === 'ENDING') {
+    if (now - endingStartTime >= ENDING_DURATION) resetToMenu();
+  }
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
