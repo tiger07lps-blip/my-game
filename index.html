@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>гордыня</title>
+<title>Не догоню 😄</title>
 <style>
   html, body { margin: 0; height: 100%; background: Canvas; color: CanvasText; }
   body {
@@ -186,7 +186,7 @@ const SEPARATION     = 90;
 const BUBBLE_POWER   = 9;
 const SEP_POWER      = 0.35;
 
-const PLAYER_FRAME_DUR = 0.40;
+const PLAYER_FRAME_DUR = 0.20;
 
 const GAME_DURATION   = 60 * 1000;
 const ENDING_DURATION = 12000;
@@ -279,7 +279,7 @@ function unlockAudio(e) {
   // чтобы мобильный браузер разрешил им играть в будущем.
   Object.values(AUDIO).forEach(a => {
     a.play().then(() => {
-      if (a === currentTrack) return; // не мешаем только что запущенному треку
+      if (a === currentTrack) return;
       a.pause();
       a.currentTime = 0;
     }).catch(() => {});
@@ -291,8 +291,10 @@ function unlockAudio(e) {
 document.addEventListener('pointerdown', unlockAudio, { once: true, capture: true });
 document.addEventListener('keydown', unlockAudio, { once: true, capture: true });
 
-// Если во втором меню музыка заблокировалась — включаем её при тапе по фону меню
-menuEl.addEventListener('pointerdown', () => {
+// Если музыка в меню заблокировалась — включаем её при тапе по фону меню.
+// По кнопке "Да" не срабатываем: иначе меню-трек успеет стартовать перед игровым.
+menuEl.addEventListener('pointerdown', (e) => {
+  if (startBtn.contains(e.target)) return;
   if (state === 'MENU' && (!currentTrack || currentTrack.paused)) {
     playMenuMusic(hasEnded);
   }
@@ -345,8 +347,11 @@ let menuBg1Loaded = false;
 const menuBg1Img = new Image();
 menuBg1Img.onload = () => {
   menuBg1Loaded = true;
-  menuEl.style.backgroundImage = "url('sprites/menu_bg.png')";
-  menuEl.classList.add('has-bg');
+  // Не перетираем фон второго меню, если он уже установлен.
+  if (state !== 'MENU' || !hasEnded) {
+    menuEl.style.backgroundImage = "url('sprites/menu_bg.png')";
+    menuEl.classList.add('has-bg');
+  }
 };
 menuBg1Img.onerror = () => {};
 menuBg1Img.src = 'sprites/menu_bg.png';
@@ -820,6 +825,7 @@ startBtn.addEventListener('click', () => {
 introEl.addEventListener('click', () => {
   if (state !== 'INTRO') return;
   introEl.classList.add('hidden');
+  menuEl.classList.remove('hidden');   // <-- ГЛАВНЫЙ ФИКС
   state = 'MENU';
   playMenuMusic(false);
 });
@@ -854,7 +860,7 @@ function loop(now) {
     if (now - endingStartTime >= ENDING_DURATION) {
       showGlitchIntro();
     }
-  } else if (state === 'MENU' || state === 'INTRO' || state === 'GLITCH_INTRO') {
+  } else if (state === 'MENU' || state === 'INTRO' || state === 'GLITCH_INTRO' || state === 'FINAL') {
     ctx.clearRect(0, 0, W, H);
   }
 
